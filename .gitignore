@@ -1,0 +1,4 @@
+node_modules/
+dist/
+process/checks/
+.env.local
