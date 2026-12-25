@@ -25,6 +25,8 @@ async function openPage(viewport) {
 try {
   await mkdir(checks, { recursive: true });
   const page = await openPage({ width: 1440, height: 900 });
+  assert.equal(await page.locator('link[rel="manifest"]').count(), 1);
+  assert.match(await page.locator('link[rel="manifest"]').getAttribute('href'), /manifest\.webmanifest$/);
   await shot(page, 'gate-desktop.png');
   assert.equal(await page.getByRole('navigation').count(), 0);
   await page.getByLabel('记录今日的幸福，放飞灯笼可以打开客栈大门').fill('窗外的晚霞很好看');

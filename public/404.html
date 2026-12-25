@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>拾灯客栈</title>
+  </head>
+  <body>
+    <script>
+      const path = location.pathname;
+      const base = path.endsWith('/') ? path : path.slice(0, path.lastIndexOf('/') + 1);
+      location.replace(base + 'index.html' + location.search + location.hash);
+    </script>
+  </body>
+</html>

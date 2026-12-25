@@ -2,14 +2,21 @@ import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { hosts, type Host, type Message } from './ai';
 import { empty, hallCards, isBackup, localDay, newEntry, withEntry, type HallCard, type State } from './model';
-import { changeState, readState } from './storage';
+import { changeState, readDirectory, readState, saveDirectory, type InnDirectoryHandle } from './storage';
 import { Dialog, Icon, asset, downloadFile, type Save } from './ui';
+import { archiveRoot, askDirectoryPermission, readArchive, stateFile, writeArchive, type DirectoryPickerWindow } from './file-store';
 import { account, Ledger } from './rooms/Ledger';
 import { Arena, rejectionStats } from './rooms/Arena';
 import { Ideas } from './rooms/Ideas';
 import { Chat, Stage } from './rooms/Stage';
 import { Wishes } from './rooms/Wishes';
 import './style.css';
+
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('./sw.js').catch(() => undefined);
+  });
+}
 
 const rooms = {
   hall: { title: '客栈大厅', icon: 'door' },
@@ -129,6 +136,10 @@ function App() {
   const [expanded, setExpanded] = useState(() => localStorage.getItem('inn-side') !== 'hidden');
   const [toast, setToast] = useState('');
   const [fileDialog, setFileDialog] = useState(false);
+  const [storageDialog, setStorageDialog] = useState(false);
+  const [directory, setDirectory] = useState<InnDirectoryHandle | null>(null);
+  const [storageStatus, setStorageStatus] = useState<'off' | 'synced' | 'needs-permission' | 'failed'>('off');
+  const [directoryBackup, setDirectoryBackup] = useState<State | null>(null);
   const [restore, setRestore] = useState<State | null>(null);
   const [host, setHost] = useState<Host | null>(null);
   const [chats, setChats] = useState<Partial<Record<Host, Message[]>>>({});
@@ -148,6 +159,12 @@ function App() {
     const sync = () => readState().then(data => { setState(data); setReady(true); })
       .catch(() => notify('打开本地存档失败，请检查浏览器的存储权限。'));
     void sync();
+    void readDirectory().then(handle => {
+      setDirectory(handle);
+      if (handle) void handle.queryPermission({ mode: 'readwrite' }).then(permission => {
+        setStorageStatus(permission === 'granted' ? 'synced' : 'needs-permission');
+      }).catch(() => setStorageStatus('needs-permission'));
+    }).catch(() => notify('读取存储设置失败，请稍后重试。'));
     const onHash = () => { setPage(currentLocation()); setHost(null); window.scrollTo(0, 0); };
     window.addEventListener('hashchange', onHash);
     if (typeof BroadcastChannel !== 'undefined') {
@@ -161,9 +178,19 @@ function App() {
     if (!ready || pending.current) return false;
     pending.current = true;
     try {
-      setState(await changeState(change));
+      const next = await changeState(change);
+      setState(next);
+      if (directory) {
+        try {
+          await writeArchive(directory, next);
+          setStorageStatus('synced');
+        } catch {
+          setStorageStatus('failed');
+          notify('浏览器存档已保存，D 盘同步未完成。打开存储设置并重新授权可重试。');
+        }
+      }
       channel.current?.postMessage('changed');
-      if (message) notify(message);
+      if (message && storageStatus !== 'failed') notify(message);
       return true;
     } catch {
       notify('保存失败了，可以留在这里再试一次。');
@@ -184,6 +211,72 @@ function App() {
     catch { notify('这会儿播放不了音乐。'); }
   }
 
+  async function selectDataFolder() {
+    const browserWindow = window as DirectoryPickerWindow;
+    if (!browserWindow.showDirectoryPicker) {
+      notify('请选择最新版 Edge 或 Chrome，使用文件夹授权。');
+      return;
+    }
+    try {
+      const selected = await browserWindow.showDirectoryPicker({ id: 'shideng-inn-disk', mode: 'readwrite' });
+      await askDirectoryPermission(selected);
+      const existing = await readArchive(selected).catch(error => {
+        if ((error as { name?: string }).name === 'NotFoundError') return null;
+        throw error;
+      });
+      if (existing !== null) {
+        if (!isBackup(existing)) {
+          notify('选中的文件夹含无效存档，现有文件未覆盖。');
+          return;
+        }
+        await saveDirectory(selected);
+        setDirectory(selected);
+        setDirectoryBackup(existing);
+        setStorageStatus('synced');
+        return;
+      }
+      await writeArchive(selected, state);
+      await saveDirectory(selected);
+      setDirectory(selected);
+      setStorageStatus('synced');
+      notify('已同步到「' + selected.name + '」。');
+    } catch (error) {
+      if ((error as Error).name === 'AbortError') return;
+      if ((error as Error).message === 'directory_permission_required') {
+        setStorageStatus('needs-permission');
+        notify('请允许客栈读写选中的文件夹。');
+        return;
+      }
+      setStorageStatus('failed');
+      notify('无法写入该文件夹。');
+    }
+  }
+
+  async function reconnectDataFolder() {
+    if (!directory) return;
+    try {
+      await askDirectoryPermission(directory);
+      await writeArchive(directory, state);
+      await saveDirectory(directory);
+      setStorageStatus('synced');
+      notify('「' + directory.name + '」里的文件已更新。');
+    } catch {
+      setStorageStatus('needs-permission');
+      notify('重新授权失败。请重新选择 D 盘文件夹。');
+    }
+  }
+
+  async function restoreFromDirectory() {
+    if (!directory) return;
+    try {
+      const data = await readArchive(directory);
+      if (!isBackup(data)) throw new Error();
+      setDirectoryBackup(data);
+    } catch {
+      notify('没有找到有效的 D 盘完整存档。');
+    }
+  }
+
   const data = { state, save };
   return <>
     {page === 'home' ? <FrontDoor ready={ready} save={save} /> : <div className={'inn-layout' + (expanded ? '' : ' collapsed')}>
@@ -200,6 +293,7 @@ function App() {
           }}>{expanded ? '收起导航' : '展开导航'}</button>
           {page !== 'hall' && <a className="quiet" href="#hall">回大厅</a>}</div>
           <div className="actions"><button className="quiet" onClick={() => void toggleMusic()} aria-pressed={sound}>{sound ? '关闭音乐' : '开启音乐'}</button>
+            <button className="quiet" onClick={() => setStorageDialog(true)}>存储设置</button>
             <button className="quiet" onClick={() => { setRestore(null); setFileDialog(true); }}>存档</button></div>
         </header>
         <main className="inside">
@@ -217,6 +311,30 @@ function App() {
     <div className={'toast' + (toast ? ' visible' : '')} role="status">{toast}</div>
     {host && <Chat host={host} close={() => setHost(null)} conversation={chats[host] ?? []}
       setConversation={messages => setChats(current => ({ ...current, [host]: messages }))} />}
+    {storageDialog && <Dialog title="客栈存储位置" close={() => { setStorageDialog(false); setDirectoryBackup(null); }}>
+      <p>当前浏览器保留快速存档。你也可以选择 D 盘文件夹，让客栈定期分类写入完整存档与各房间副本。</p>
+      <section className="directory-card" aria-live="polite">
+        <strong>{directory ? '选中目录 · ' + directory.name : '还没有绑定外部文件夹'}</strong>
+        <span>{directory ? (storageStatus === 'synced' ? '已同步' : storageStatus === 'failed' ?
+          '上次写入未完成' : '需要重新授权') : '选择按钮会打开系统文件夹窗口，请在其中选择 D 盘目标文件夹。'}</span>
+      </section>
+      <div className="actions">
+        <button className="button" onClick={() => void selectDataFolder()}>选择 D 盘文件夹</button>
+        {directory && storageStatus !== 'synced' && <button className="quiet" onClick={() => void reconnectDataFolder()}>重新授权并同步</button>}
+        {directory && <button className="quiet" onClick={() => void restoreFromDirectory()}>从 D 盘恢复</button>}
+        {directory && <button className="quiet" onClick={() => {
+          void saveDirectory(null).then(() => { setDirectory(null); setStorageStatus('off'); setDirectoryBackup(null); notify('自动同步已断开，D 盘文件保留。'); });
+        }}>断开自动同步</button>}
+      </div>
+      {directoryBackup && <section className="directory-card">
+        <strong>存档含 {directoryBackup.entries.length} 条记录、{directoryBackup.wishes.length} 个愿望</strong>
+        <span>确认后以 D 盘完整存档替换当前浏览器存档。</span>
+        <button className="button" onClick={async () => {
+          if (await save(() => directoryBackup, '已从 D 盘恢复存档')) setDirectoryBackup(null);
+        }}>确认从 D 盘恢复</button>
+      </section>}
+      <p className="muted">分类文件夹名「{archiveRoot}」，完整存档名「{stateFile}」。断开同步不会删除文件。</p>
+    </Dialog>}
     {fileDialog && <Dialog title={restore ? '恢复客栈存档' : '客栈存档'} close={() => setFileDialog(false)}>
       {restore ? <>
         <p>这份存档包含 {restore.entries.length} 条记录。恢复会覆盖此浏览器的现有存档。</p>
@@ -225,7 +343,7 @@ function App() {
             if (await save(() => restore, '存档已恢复')) { setFileDialog(false); setRestore(null); }
           }}>确认覆盖</button></div>
       </> : <>
-        <p>愿望、纸条、账簿和挑战保存在当前浏览器。导出后可用 JSON 文件恢复。</p>
+        <p>愿望、纸条、账簿和挑战保存在当前浏览器{directory ? '和 D 盘分类文件夹' : ''}。也可以导出 JSON。</p>
         <div className="actions"><button className="quiet" disabled={!ready} onClick={() => file.current?.click()}>导入存档</button>
           <button className="button" disabled={!ready} onClick={() => downloadFile('拾灯客栈-' + localDay(new Date()) + '.json',
             JSON.stringify(state, null, 2), 'application/json')}>导出存档</button></div>

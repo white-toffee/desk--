@@ -170,6 +170,10 @@ progress::-moz-progress-bar { background: #e9ad69; }
 .warning { margin: 8px 0; padding: 9px; background: #764238; color: #ffe3cc; font-size: 13px; }
 .warning button { margin-left: 8px; }
 .storyboard { font: inherit; line-height: 1.6; background: #442c26; padding: 10px; }
+.directory-card { display: grid; gap: 7px; padding: 12px; margin: 9px 0; background: #4b3028; border: 1px solid #906344; }
+.directory-card strong { color: #ffdbad; }
+.directory-card span { color: #e4c1a1; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.directory-card .button { justify-self: start; }
 dialog { background: transparent; border: 0; color: var(--ink); padding: 12px; width: min(650px,100%); max-width: 100%; max-height: 95dvh; }
 dialog::backdrop { background: #2e1d18b5; }
 .dialog-content { display: grid; gap: 10px; background: #5c3c32; border: 1px solid #c68b61; box-shadow: inset 0 0 0 4px #ae744d37, 0 14px 35px #2b181872; padding: 15px; }
